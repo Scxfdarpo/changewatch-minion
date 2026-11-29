@@ -18,8 +18,8 @@ import sys
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
-os.environ.setdefault("OPENMINION_HOME", str(_ROOT / ".openminion"))
-os.environ.setdefault("OPENMINION_DATA_ROOT", str(_ROOT / ".openminion" / "data"))
+os.environ.setdefault("OPENMINION_HOME", str(_ROOT / ".openminion-llama"))
+os.environ.setdefault("OPENMINION_DATA_ROOT", str(_ROOT / ".openminion-llama" / "data"))
 
 from openminion import Agent  # noqa: E402
 
@@ -32,15 +32,20 @@ def main() -> int:
     with Agent(
         name="probe",
         instructions="Answer in one short sentence.",
+        tools=[],
         session_id=SESSION,
     ) as agent:
         if mode == "remember":
             result = agent.run(
                 f"Remember this codename for our project: {CODENAME}. "
-                "Reply with OK."
+                "Reply with OK.",
+                timeout_seconds=1200,
             )
         else:
-            result = agent.run("What is the codename for our project?")
+            result = agent.run(
+                "What is the codename for our project?",
+                timeout_seconds=1200,
+            )
     print(f"{mode}: session={result.session_id} text={result.text.strip()}")
     return 0
 

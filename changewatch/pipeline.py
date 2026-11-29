@@ -5,9 +5,9 @@ Stage map (each stage names the OpenMinion building block it exercises):
 0. collect   deterministic git tools (no model) — facts first
 1. ground    coordinator Agent, tools + forced_tools, named session
 2. delegate  one bounded subagent() per file cluster, output_type-validated
-3. compose   coordinator Agent with output_type=ReportIntro, same session
-             (this is where cross-run memory shows up: the session already
-             holds the previous run's report for this repo)
+3. compose   coordinator Agent with output_type=ReportIntro, same session;
+             the previous run's profile is loaded from disk and passed in
+             explicitly (session recall proved unreliable — FINDINGS.md F5)
 4. publish   Handoff to a separate publisher Agent, gated by an
              approval_callback; only the publisher holds the WRITE tool
 """
@@ -147,6 +147,7 @@ def run_changewatch(
     approve_writes: bool,
     demo_gate: bool = False,
     model: str | None = None,
+    provider_label: str = "ollama / qwen2.5:1.5b",
     openminion_exe: str | None = None,
     log_path: str | None = None,
 ) -> dict[str, Any]:
@@ -173,7 +174,7 @@ def run_changewatch(
 
     header = [
         f"openminion doctor: {_doctor_summary(openminion_exe)}",
-        f"provider/model: ollama / {model or 'configured default'}",
+        f"provider/model: {provider_label}",
         f"session: {session_id}",
         f"range: {range_spec} on {facts.repo}",
     ]
@@ -219,6 +220,7 @@ def run_changewatch(
                     coordinator,
                     name=f"reviewer-{cluster.name}",
                     instructions=REVIEWER_INSTRUCTIONS,
+                    tools=[],
                     output_type=FileClusterReview,
                     timeout_seconds=SUBAGENT_TIMEOUT_SECONDS,
                 )
@@ -259,11 +261,22 @@ def run_changewatch(
                     )
             log.stage_seconds["delegate"] = time.time() - t0
 
-        # -- stage 3: compose (same session = cross-run memory) --------------
+        # -- stage 3: compose -------------------------------------------------
+        # Cross-run memory is carried explicitly: our session-recall probe
+        # (FINDINGS.md F5) showed a same-session recall in a new process
+        # confabulating despite the fact sitting in the persisted
+        # transcript, so the previous run's structured profile is loaded
+        # from disk and handed to the composer as data.
         t0 = time.time()
+        profile_path = Path(f"runs/profiles/{facts.repo_name}.json")
+        previous_profile = ""
+        if profile_path.exists():
+            previous_profile = profile_path.read_text(encoding="utf-8")
+            log.log(f"compose: previous profile loaded from {profile_path}")
         with Agent(
             name="coordinator",
             instructions=COORDINATOR_INSTRUCTIONS,
+            tools=[],
             output_type=ReportIntro,
             session_id=session_id,
             model=model,
@@ -271,15 +284,20 @@ def run_changewatch(
             reviews_json = json.dumps(
                 [r.model_dump() for r in reviews], indent=1
             )
+            delta_instruction = (
+                "This is the first ChangeWatch run for this repository: "
+                "leave delta_since_last_run empty."
+                if not previous_profile
+                else "The previous ChangeWatch profile for this repository "
+                f"is:\n{previous_profile}\nSet delta_since_last_run to a "
+                "short paragraph on what is different this time (new risk "
+                "areas, resolved concerns, risk trend)."
+            )
             try:
                 composed = composer.run(
                     f"ChangeWatch run for {facts.repo_name} {range_spec}. "
                     f"Reviewer results:\n{reviews_json}\n\n"
-                    "If this session already contains an earlier ChangeWatch "
-                    "report for this repository, set delta_since_last_run to "
-                    "a short paragraph on what is different this time (new "
-                    "risk areas, resolved concerns, risk trend). If this is "
-                    "the first run for this repository, leave it empty. "
+                    f"{delta_instruction} "
                     "Return the JSON intro: headline, overall_risk, "
                     "delta_since_last_run, recommendations.",
                     timeout_seconds=RUN_TIMEOUT_SECONDS,
@@ -293,6 +311,25 @@ def run_changewatch(
                 log.error("compose", exc)
                 raise
         log.stage_seconds["compose"] = time.time() - t0
+        profile_path.parent.mkdir(parents=True, exist_ok=True)
+        profile_path.write_text(
+            json.dumps(
+                {
+                    "repo_name": facts.repo_name,
+                    "range": range_spec,
+                    "headline": intro.headline,
+                    "overall_risk": intro.overall_risk,
+                    "clusters": [
+                        {"cluster": r.cluster, "risk_level": r.risk_level,
+                         "summary": r.summary}
+                        for r in reviews
+                    ],
+                },
+                indent=1,
+            ),
+            encoding="utf-8",
+        )
+        log.log(f"compose: profile saved to {profile_path}")
         log.log(
             f"compose: risk={intro.overall_risk} headline={intro.headline[:120]} "
             f"delta={'yes' if intro.delta_since_last_run else 'no'}"
@@ -323,6 +360,7 @@ def run_changewatch(
             with Agent(
                 name="coordinator",
                 instructions=COORDINATOR_INSTRUCTIONS,
+                tools=[],
                 handoffs=[Handoff(target=publisher)],
                 forced_tools=[TRANSFER_TOOL],
                 session_id=session_id,

@@ -15,8 +15,8 @@ from openminion import tool
 
 from .models import ChangeFacts, CommitInfo, FileChange
 
-MAX_DIFF_CHARS_PER_FILE = 6000
-MAX_DIFF_CHARS_PER_CLUSTER = 16000
+MAX_DIFF_CHARS_PER_FILE = 4000
+MAX_DIFF_CHARS_PER_CLUSTER = 10000
 
 def _git(repo: str, *args: str) -> str:
     proc = subprocess.run(
