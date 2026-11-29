@@ -1,0 +1,6 @@
+.openminion/
+__pycache__/
+*.pyc
+.pytest_cache/
+runs/*.log
+examples/fixture-shop/
