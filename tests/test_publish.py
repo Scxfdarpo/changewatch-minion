@@ -21,7 +21,7 @@ def test_write_report_writes_staged_content(tmp_path):
     stage_report_content("# ChangeWatch\n")
     result = write_report()
     assert target.read_text(encoding="utf-8") == "# ChangeWatch\n"
-    assert "wrote 13 chars" in result
+    assert "wrote 14 chars" in result
     assert "sha256=" in result
 
 
