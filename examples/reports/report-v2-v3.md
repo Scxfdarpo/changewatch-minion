@@ -6,16 +6,16 @@
 - provider/model: llama.cpp llama-server / qwen2.5-1.5b-instruct Q4_K_M (local)
 - session: changewatch-fixture-shop
 - range: v2..v3 on /home/hatch/workspace/dorahacks/cortensor/changewatch-minion/examples/fixture-shop
-- stage seconds: {"collect": 0.15484380722045898, "ground": 341.5984842777252, "delegate": 586.192901134491, "compose": 974.7049224376678}
+- stage seconds: {"collect": 0.14851164817810059, "ground": 298.6093306541443, "delegate": 544.6569700241089, "compose": 815.1750547885895}
 - typed errors: none
 
-**Headline:** fixture-shop v2..v3: 2 cluster(s) reviewed, highest risk low
+**Headline:** No significant changes in tests or tests added.
 
 **Overall risk:** low
 
 ## What changed since last time
 
-Since v2..v3: keep cents in pricing; add pricing test (1 commit(s), 2 file(s), +7/-2). src risk unchanged (low); tests risk unchanged (low).
+Since v1..v2: keep cents in pricing; add pricing test (1 commit(s), 2 file(s), +7/-2). src risk unchanged (low); tests is a new cluster (low); docs no longer changed.
 
 ## Change set
 
@@ -27,16 +27,10 @@ Since v2..v3: keep cents in pricing; add pricing test (1 commit(s), 2 file(s), +
 
 ### src — risk: low
 
-No significant changes in public APIs or data formats.
-
-Tests touched: src/pricing.py
-
-Notable files: src/pricing.py
+No significant changes in public APIs, data formats, deletions, or missing tests. The rounding of values remains the same.
 
 ### tests — risk: low
 
-New file `tests/test_pricing.py` added.
-
-Tests touched: tests/test_pricing.py
+New test file added for the `total` function.
 
 Notable files: tests/test_pricing.py

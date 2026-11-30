@@ -55,7 +55,16 @@ Ollama 0.13.1, model qwen2.5:3b (local, CPU).
   out of the box — including fully local, no-network providers — and the
   failure looks like a provider outage.
 - **Workaround used by ChangeWatch:** sanitise `NO_PROXY`/`no_proxy` to
-  `localhost,127.0.0.1` before importing openminion (see `changewatch.py`).
+  `localhost,127.0.0.1` before importing openminion. It now lives in
+  `changewatch/__init__.py` so it applies on ANY import of the package:
+  it used to live only in the CLI entrypoint, and the live smoke test
+  (which imports the pipeline directly) hit F2 on every model call —
+  ground, both reviews, and compose all failed with ProviderError in
+  under a minute, and the publish delegator raised it out of the run.
+  The publish stage now also catches a provider failure in the
+  delegator turn and falls through to the next attempt / the
+  deterministic fallback instead of crashing a composed run.
+  Covered by deterministic tests (tests/test_env.py).
 - **Issue:** https://github.com/openminion/openminion/issues/897
 
 ## F3 — Default provider `timeout_seconds` is 60, too small for local models

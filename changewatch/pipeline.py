@@ -555,28 +555,43 @@ def run_changewatch(
             attempts = [False]
         for allow in attempts:
             t0 = time.time()
-            with Agent(
-                name="coordinator",
-                instructions=COORDINATOR_INSTRUCTIONS,
-                tools=[],
-                handoffs=[Handoff(target=publisher)],
-                forced_tools=[TRANSFER_TOOL],
-                session_id=publish_session_id(session_id),
-                model=model,
-            ) as delegator:
-                result = delegator.run(
-                    "Publish the completed ChangeWatch report for "
-                    f"{facts.repo_name} {range_spec}. Hand off to the "
-                    "publisher.",
-                    approval_callback=_approval_callback(allow, log),
-                    timeout_seconds=RUN_TIMEOUT_SECONDS,
-                )
+            result = None
+            try:
+                with Agent(
+                    name="coordinator",
+                    instructions=COORDINATOR_INSTRUCTIONS,
+                    tools=[],
+                    handoffs=[Handoff(target=publisher)],
+                    forced_tools=[TRANSFER_TOOL],
+                    session_id=publish_session_id(session_id),
+                    model=model,
+                ) as delegator:
+                    result = delegator.run(
+                        "Publish the completed ChangeWatch report for "
+                        f"{facts.repo_name} {range_spec}. Hand off to the "
+                        "publisher.",
+                        approval_callback=_approval_callback(allow, log),
+                        timeout_seconds=RUN_TIMEOUT_SECONDS,
+                    )
+            except (ProviderError, TurnTimeoutError) as exc:
+                # A provider failure in the delegator turn is the same
+                # class as a refused handoff: the attempt produced no
+                # file, so log it and move on to the next attempt / the
+                # deterministic fallback instead of crashing a run whose
+                # report is already composed (the live smoke test hit
+                # this when F2 poisoned every provider call).
+                log.error("publish", exc)
+                result = None
             log.stage_seconds[f"publish(allow={allow})"] = time.time() - t0
-            kind = result.metadata.get("respond_kind")
-            log.log(
-                f"publish(allow={allow}): respond_kind={kind} "
-                f"text={result.text.strip()[:200]}"
-            )
+            if result is None:
+                log.log("publish: no file written (provider error in "
+                        "delegator turn)")
+            else:
+                kind = result.metadata.get("respond_kind")
+                log.log(
+                    f"publish(allow={allow}): respond_kind={kind} "
+                    f"text={result.text.strip()[:200]}"
+                )
             written = Path(out_path)
             if file_matches_markdown(str(written), markdown):
                 disk = written.read_text(encoding="utf-8")
