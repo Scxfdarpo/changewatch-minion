@@ -22,9 +22,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
 from openminion import (
     Agent,
-    AgentOutputValidationError,
     Handoff,
     ProviderError,
     TurnTimeoutError,
@@ -41,6 +41,7 @@ from .gittools import (
 from .models import ChangeWatchReport, FileClusterReview, ReportIntro
 from .publish import stage_output_path, write_report
 from .report import render_report
+from .structured import run_structured
 
 COORDINATOR_INSTRUCTIONS = (
     "You are ChangeWatch, a change-impact analyst. You only state facts that "
@@ -64,8 +65,8 @@ PUBLISHER_INSTRUCTIONS = (
 )
 
 TRANSFER_TOOL = "transfer_to_publisher"
-SUBAGENT_TIMEOUT_SECONDS = 900
-RUN_TIMEOUT_SECONDS = 1200
+SUBAGENT_TIMEOUT_SECONDS = 1800
+RUN_TIMEOUT_SECONDS = 3600
 
 
 @dataclass
@@ -139,6 +140,65 @@ def _approval_callback(allow: bool, log: RunLog):
     return decide
 
 
+_RISK_ORDER = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+
+
+def _fallback_intro(
+    repo_name: str,
+    range_spec: str,
+    reviews: list[FileClusterReview],
+    previous_profile: str,
+) -> ReportIntro:
+    """Deterministic intro from validated reviews only (compose fallback).
+
+    No model text is involved: the risk is the highest cluster risk, the
+    delta is a mechanical diff against the previous run's profile, and the
+    recommendations come straight from the reviews' tests_missing lists.
+    """
+    overall = "low"
+    for review in reviews:
+        if _RISK_ORDER.get(review.risk_level, 0) > _RISK_ORDER[overall]:
+            overall = review.risk_level
+    delta = ""
+    if previous_profile:
+        try:
+            prev = json.loads(previous_profile)
+            prev_risk = {
+                c["cluster"]: c.get("risk_level", "low")
+                for c in prev.get("clusters", [])
+            }
+        except (ValueError, AttributeError, KeyError):
+            prev_risk = {}
+        parts = []
+        for review in reviews:
+            old = prev_risk.get(review.cluster)
+            if old is None:
+                parts.append(f"new cluster {review.cluster} ({review.risk_level})")
+            elif old != review.risk_level:
+                parts.append(
+                    f"{review.cluster} risk {old} -> {review.risk_level}"
+                )
+        for name in prev_risk:
+            if name not in {r.cluster for r in reviews}:
+                parts.append(f"cluster {name} no longer changed")
+        delta = "; ".join(parts)
+    recommendations: list[str] = []
+    for review in reviews:
+        for missing in review.tests_missing:
+            recommendations.append(
+                f"Add a test for: {missing} (cluster {review.cluster})"
+            )
+    return ReportIntro(
+        headline=(
+            f"{repo_name} {range_spec}: {len(reviews)} cluster(s) reviewed, "
+            f"highest risk {overall}"
+        ),
+        overall_risk=overall,  # type: ignore[arg-type]
+        delta_since_last_run=delta,
+        recommendations=recommendations[:5],
+    )
+
+
 def run_changewatch(
     repo: str,
     range_spec: str,
@@ -189,6 +249,16 @@ def run_changewatch(
         model=model,
     ) as publisher:
         # -- stage 1: grounding ---------------------------------------------
+        # Evidence-first: the SDK's freshness guard refused the original
+        # wording (runs/run1-cli.out: llm_calls 3, tool_calls 0 — see
+        # FINDINGS.md F7), and the `tool <name>` direct-request form does
+        # not execute on this provider/model (runs/probe_direct_tool.py:
+        # entry call answered in prose, tool_calls 0). So the summary is
+        # collected deterministically from the same function the tool wraps,
+        # and the coordinator narrates from the inlined evidence. The
+        # narration is best-effort: the ground text is only logged, nothing
+        # downstream consumes it, so a narration failure must not kill a
+        # run whose evidence is already in hand.
         t0 = time.time()
         with Agent(
             name="coordinator",
@@ -198,11 +268,20 @@ def run_changewatch(
             session_id=session_id,
             model=model,
         ) as coordinator:
+            evidence = get_change_summary()
+            log.log(
+                f"ground: deterministic evidence collected "
+                f"({len(evidence)} chars, {len(facts.commits)} commits, "
+                f"{len(facts.files)} files)"
+            )
             try:
                 ground = coordinator.run(
                     f"Repository {facts.repo_name}, change range {range_spec}. "
-                    "Call get_change_summary first, then reply with a short "
-                    "overview of the change set in at most three sentences.",
+                    "The change summary below was already collected from "
+                    "local git. Use only these facts and write a short "
+                    "overview of the change set in at most three sentences. "
+                    "Do not add facts beyond the summary.\n\n"
+                    f"Change summary:\n{evidence}",
                     timeout_seconds=RUN_TIMEOUT_SECONDS,
                 )
                 log.log(f"ground: {ground.text.strip()[:300]}")
@@ -210,10 +289,19 @@ def run_changewatch(
                     log.log(f"ground stats: {json.dumps(ground.stats)[:300]}")
             except (ProviderError, TurnTimeoutError) as exc:
                 log.error("ground", exc)
-                raise
+                log.log(
+                    "ground: narration failed; continuing with the "
+                    "deterministic evidence already collected"
+                )
             log.stage_seconds["ground"] = time.time() - t0
 
             # -- stage 2: delegated cluster reviews --------------------------
+            # The SDK's output_type= path does not reliably produce valid
+            # JSON from the 1.5B local model (run 1: three attempts returned
+            # an internal decide payload, a freshness refusal, and a
+            # runtime-stats dump). Reviewers therefore get prose + one
+            # literal JSON example, and the reply is extracted + validated
+            # by changewatch.structured (see FINDINGS.md F8).
             t0 = time.time()
             for cluster in clusters:
                 reviewer = subagent(
@@ -221,33 +309,46 @@ def run_changewatch(
                     name=f"reviewer-{cluster.name}",
                     instructions=REVIEWER_INSTRUCTIONS,
                     tools=[],
-                    output_type=FileClusterReview,
                     timeout_seconds=SUBAGENT_TIMEOUT_SECONDS,
+                )
+                example = (
+                    '{"cluster": "'
+                    + cluster.name
+                    + '", "summary": "<one or two sentences>", '
+                    '"risk_level": "low", "behavior_changes": [], '
+                    '"tests_touched": [], "tests_missing": [], '
+                    '"notable_files": []}'
                 )
                 prompt = (
                     f"Cluster: {cluster.name}\n"
                     f"Files: {', '.join(cluster.files)}\n\n"
                     f"Diff:\n{cluster.diff}\n\n"
-                    "Return the JSON review. Use the exact cluster name. "
-                    "tests_touched lists test files inside this cluster; "
-                    "tests_missing lists behaviour changes that have no "
-                    "matching test change in this cluster."
+                    "Read the diff and judge risk by behaviour change: "
+                    "public API or data-format changes, deletions, and "
+                    "missing tests raise risk; docs and test-only changes "
+                    "lower it. tests_touched lists test files inside this "
+                    "cluster; tests_missing lists behaviour changes that "
+                    "have no matching test change in this cluster.\n\n"
+                    "Reply with ONLY the JSON object, no other text, "
+                    "exactly in this shape:\n"
+                    f"{example}"
                 )
                 review: FileClusterReview | None = None
-                for attempt in (1, 2):
-                    try:
-                        result = reviewer.run(prompt)
-                        review = result.output
-                        break
-                    except AgentOutputValidationError as exc:
-                        log.error(f"review[{cluster.name}] attempt {attempt}", exc)
-                        prompt += (
-                            "\n\nYour previous answer failed validation. "
-                            "Reply with only the JSON object, no prose."
-                        )
-                    except (ProviderError, TurnTimeoutError) as exc:
-                        log.error(f"review[{cluster.name}] attempt {attempt}", exc)
-                        break
+                try:
+                    review = run_structured(
+                        reviewer,
+                        prompt,
+                        FileClusterReview,
+                        example_json=example,
+                        label=f"review[{cluster.name}]",
+                        log=log,
+                        attempts=2,
+                        timeout_seconds=SUBAGENT_TIMEOUT_SECONDS,
+                    )
+                except (ProviderError, TurnTimeoutError, ValueError) as exc:
+                    log.error(f"review[{cluster.name}]", exc)
+                except ValidationError as exc:
+                    log.error(f"review[{cluster.name}]", exc)
                 if review is None:
                     review_failures.append(
                         f"cluster {cluster.name}: reviewer produced no valid "
@@ -277,7 +378,6 @@ def run_changewatch(
             name="coordinator",
             instructions=COORDINATOR_INSTRUCTIONS,
             tools=[],
-            output_type=ReportIntro,
             session_id=session_id,
             model=model,
         ) as composer:
@@ -293,23 +393,47 @@ def run_changewatch(
                 "short paragraph on what is different this time (new risk "
                 "areas, resolved concerns, risk trend)."
             )
+            intro_example = (
+                '{"headline": "<one sentence>", "overall_risk": "low", '
+                '"delta_since_last_run": "", "recommendations": []}'
+            )
+            compose_prompt = (
+                f"ChangeWatch run for {facts.repo_name} {range_spec}. "
+                f"Reviewer results:\n{reviews_json}\n\n"
+                f"{delta_instruction}\n\n"
+                "Reply with ONLY the JSON object, no other text, exactly "
+                f"in this shape:\n{intro_example}"
+            )
+            intro: ReportIntro | None = None
+            intro_fallback = False
             try:
-                composed = composer.run(
-                    f"ChangeWatch run for {facts.repo_name} {range_spec}. "
-                    f"Reviewer results:\n{reviews_json}\n\n"
-                    f"{delta_instruction} "
-                    "Return the JSON intro: headline, overall_risk, "
-                    "delta_since_last_run, recommendations.",
+                intro = run_structured(
+                    composer,
+                    compose_prompt,
+                    ReportIntro,
+                    example_json=intro_example,
+                    label="compose",
+                    log=log,
+                    attempts=3,
                     timeout_seconds=RUN_TIMEOUT_SECONDS,
                 )
-                intro = composed.output
-            except (
-                AgentOutputValidationError,
-                ProviderError,
-                TurnTimeoutError,
-            ) as exc:
+            except (ProviderError, TurnTimeoutError, ValueError) as exc:
                 log.error("compose", exc)
-                raise
+            except ValidationError as exc:
+                log.error("compose", exc)
+            if intro is None:
+                # Deterministic fallback (logged + noted in the report
+                # header): the intro is assembled from the validated
+                # reviews only, never invented. The pipeline must not die
+                # on the intro when the reviews themselves are sound.
+                intro = _fallback_intro(
+                    facts.repo_name, range_spec, reviews, previous_profile
+                )
+                intro_fallback = True
+                log.log(
+                    "compose: model attempts failed; using deterministic "
+                    "fallback intro assembled from validated reviews"
+                )
         log.stage_seconds["compose"] = time.time() - t0
         profile_path.parent.mkdir(parents=True, exist_ok=True)
         profile_path.write_text(
@@ -344,6 +468,11 @@ def run_changewatch(
             cluster_reviews=reviews,
             recommendations=intro.recommendations,
         )
+        if intro_fallback:
+            header.append(
+                "intro: deterministic fallback assembled from validated "
+                "reviews (composer model attempts failed; see run log)"
+            )
         header.append(f"stage seconds: {json.dumps(log.stage_seconds)}")
         header.append(f"typed errors: {log.errors or 'none'}")
         markdown = render_report(report, facts, header, review_failures)

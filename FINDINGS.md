@@ -153,4 +153,67 @@ Ollama 0.13.1, model qwen2.5:3b (local, CPU).
   in transit (the runtime validates arguments itself; the keyword is a
   model-facing hint) and logs every removal.
 
+## F7 — `forced_tools` can end a turn with 0 tool calls; `tool <name>` direct request also does not execute
+
+- **Issue:** https://github.com/openminion/openminion/issues/909
+- **Severity:** tool grounding silently fails on small local models; the
+  turn reports success with no tool evidence.
+- **Repro 1 (forced_tools):** coordinator Agent, tools
+  `[get_change_summary, get_file_diff]`, `forced_tools=
+  ["get_change_summary"]`, prompt asking it to call the tool first and
+  then summarise a static git-diff range. Result (runs/run1-cli.out):
+  `llm_calls: 3, tool_calls: 0`; turn text is a freshness refusal
+  ("Missing live-data evidence for a freshness-sensitive answer") — the
+  freshness classifier labelled a static diff summary time-sensitive,
+  and the runtime refused instead of running the forced tool.
+- **Repro 2 (direct form):** same agent, whole user message
+  `"tool get_change_summary"`. Result (runs/probe_direct_tool.py):
+  `llm_calls: 1` (entry), `tool_calls: 0`; text: "I could not safely
+  update the task conditions." Source check confirms the direct form
+  reaches the entry call's tool specs
+  (`orchestration.py::_explicit_direct_tool_names_from_user_input` +
+  `_with_forced_runtime_tool_specs`), but the entry call is still an
+  LLM call — the model must choose to emit the tool call, and this
+  model answers in prose instead.
+- **Expected:** a forced tool should be invoked before any freshness
+  obligation can refuse the turn, or the turn should fail loudly; the
+  `tool <name>` form should execute without depending on the model.
+- **Workaround used by ChangeWatch:** collect the evidence
+  deterministically from the same function the tool wraps and inline it
+  in the prompt (`changewatch/pipeline.py` stage 1); the coordinator
+  narrates from provided facts. Narration is best-effort — a narration
+  failure no longer kills a run whose evidence is already in hand.
+
+## F8 — `output_type=` structured output is unreliable on the 1.5B local model; retries can hit the freshness guard
+
+- **Status:** not yet filed as an issue — the failure is model-side
+  (wrong-shape JSON / prose refusals), and F7 already covers the
+  `forced_tools` + freshness-guard interaction. Revisit if a maintainer
+  asks for a structured-output repro.
+- **Observed (run 1, runs/run1-fixed-cli.out):** three reviewer attempts
+  across two clusters, zero valid `FileClusterReview` objects:
+  - docs attempt 1: model returned an internal decide payload
+    (`{'purpose': 'decide', ...}` + a valid `tests_missing` field) —
+    required fields `cluster`/`summary`/`risk_level` missing.
+  - docs attempt 2: freshness refusal in prose ("I couldn't
+    provide ... sources and an exact date") — the retry re-sent the
+    diff and the classifier refused again.
+  - src attempt 1: model returned a runtime-stats dump
+    (`{'a2a_calls': 2, 'ticks': ..., 'tool_calls': 160}`).
+  - src attempt 2: freshness refusal in prose again.
+- **Interpretation:** the 1.5B model cannot reliably produce the
+  requested JSON through the SDK's `output_type=` path — it copies
+  other JSON-shaped objects from its context (decision scaffolding,
+  run stats) or refuses. The `output_type` grammar does not prevent
+  wrong-shape objects from reaching validation.
+- **Workaround used by ChangeWatch:** `changewatch/structured.py` —
+  ask for prose with one literal JSON example, extract the first
+  balanced JSON object, validate with Pydantic, retry with a SHORT
+  prompt (validation error + example only, so the retry does not
+  re-send the diff and re-trigger the freshness guard). The composer
+  additionally falls back to a deterministic intro assembled from the
+  validated reviews (logged + noted in the report header) so the
+  pipeline never dies on the intro. Deterministic tests:
+  `tests/test_structured.py` (9 tests).
+
 <!-- Further findings are appended as the build proceeds. -->
