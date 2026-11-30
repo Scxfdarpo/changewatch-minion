@@ -10,7 +10,11 @@ from changewatch.models import (
     FileChange,
     FileClusterReview,
 )
-from changewatch.report import deterministic_delta, headline_is_echo
+from changewatch.report import (
+    deterministic_delta,
+    headline_is_echo,
+    select_previous_profile,
+)
 
 PREV_PROFILE = json.dumps(
     {
@@ -110,3 +114,26 @@ def test_headline_is_echo_rejects_new_headline():
 
 def test_headline_is_echo_no_previous_profile():
     assert headline_is_echo("Anything.", "") is False
+
+
+def test_select_previous_profile_skips_same_range():
+    # Re-running v2..v3 must not take the v2..v3 profile as "previous".
+    candidates = [
+        ("v2..v3", 300.0, "v2-profile"),
+        ("v1..v2", 100.0, "v1-profile"),
+    ]
+    assert select_previous_profile(candidates, "v2..v3") == "v1-profile"
+
+
+def test_select_previous_profile_picks_newest_other_range():
+    candidates = [
+        ("v1..v2", 100.0, "v1-profile"),
+        ("v0..v1", 200.0, "v0-profile"),
+        ("v2..v3", 300.0, "v2-profile"),
+    ]
+    assert select_previous_profile(candidates, "v2..v3") == "v0-profile"
+
+
+def test_select_previous_profile_none():
+    assert select_previous_profile([], "v2..v3") == ""
+    assert select_previous_profile([("v2..v3", 1.0, "x")], "v2..v3") == ""

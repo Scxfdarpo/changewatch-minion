@@ -56,7 +56,9 @@ report. We probed that assumption directly (two processes, one
 persist in storage, but the recall answer was confabulated from ambient
 workspace context, and the SDK's `memory_records` stayed empty
 (FINDINGS.md F5, upstream issue #896). ChangeWatch therefore carries the
-previous run's structured profile explicitly — `runs/profiles/<repo>.json`
+previous run's structured profile explicitly — `runs/profiles/<repo>-<range>.json`
+(one file per range, so re-running a range never makes a run its own
+"previous run")
 is written after each analysis and handed to the composer as data on the
 next run. The second report for a repository leads with what changed
 since the first. Sessions are still used within a run (ground + compose

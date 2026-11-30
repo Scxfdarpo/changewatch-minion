@@ -48,7 +48,12 @@ from .publish import (
     write_report,
     write_staged_report,
 )
-from .report import deterministic_delta, headline_is_echo, render_report
+from .report import (
+    deterministic_delta,
+    headline_is_echo,
+    render_report,
+    select_previous_profile,
+)
 from .structured import run_structured
 
 COORDINATOR_INSTRUCTIONS = (
@@ -376,11 +381,26 @@ def run_changewatch(
         # transcript, so the previous run's structured profile is loaded
         # from disk and handed to the composer as data.
         t0 = time.time()
-        profile_path = Path(f"runs/profiles/{facts.repo_name}.json")
-        previous_profile = ""
-        if profile_path.exists():
-            previous_profile = profile_path.read_text(encoding="utf-8")
-            log.log(f"compose: previous profile loaded from {profile_path}")
+        # Profiles are stored one file per range: re-running the same
+        # range must not make a run its own "previous run" (run 2d read
+        # run 2c's v2..v3 profile and wrote the delta "Since v2..v3"
+        # for a v2..v3 report). The previous profile is the newest
+        # stored profile whose range differs from this run's.
+        profile_path = Path(f"runs/profiles/{facts.repo_name}-{range_spec}.json")
+        candidates: list[tuple[str, float, str]] = []
+        for candidate in Path("runs/profiles").glob(f"{facts.repo_name}-*.json"):
+            try:
+                content = candidate.read_text(encoding="utf-8")
+                stored_range = json.loads(content).get("range", "")
+            except (ValueError, AttributeError):
+                continue
+            candidates.append(
+                (stored_range, candidate.stat().st_mtime, content)
+            )
+        previous_profile = select_previous_profile(candidates, range_spec)
+        if previous_profile:
+            log.log("compose: previous profile loaded "
+                    f"(newest stored profile for another range)")
         with Agent(
             name="coordinator",
             instructions=COORDINATOR_INSTRUCTIONS,

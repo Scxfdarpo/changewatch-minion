@@ -60,6 +60,26 @@ def deterministic_delta(
     return " ".join(parts)
 
 
+def select_previous_profile(
+    candidates: list[tuple[str, float, str]], current_range: str
+) -> str:
+    """Pick the previous run's profile from (range, mtime, content) triples.
+
+    Profiles are stored one file per range, so re-running the same range
+    must not make the run its own "previous run" (run 2d read run 2c's
+    v2..v3 profile as its previous run and wrote the delta "Since
+    v2..v3" for a v2..v3 report). The newest profile whose range
+    differs from the current range wins; "" when there is none.
+    """
+    best: tuple[float, str] | None = None
+    for range_spec, mtime, content in candidates:
+        if range_spec == current_range:
+            continue
+        if best is None or mtime > best[0]:
+            best = (mtime, content)
+    return best[1] if best else ""
+
+
 def headline_is_echo(headline: str, previous_profile: str) -> bool:
     """True when the headline repeats the previous run's headline or any
     of its cluster summaries verbatim — the composer echoing stored

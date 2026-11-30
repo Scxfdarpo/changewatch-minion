@@ -316,5 +316,13 @@ Ollama 0.13.1, model qwen2.5:3b (local, CPU).
   run's headline or any cluster summary verbatim is replaced with
   the deterministic headline (`headline_is_echo`). Both are covered
   by deterministic tests (tests/test_report.py).
+- **Follow-on (run 2d):** profiles are now stored one file per range
+  (`runs/profiles/<repo>-<range>.json`) and the previous profile is
+  the newest stored profile whose range differs from this run's
+  (`select_previous_profile`). Run 2d had read run 2c's v2..v3
+  profile as its "previous run" and wrote the delta "Since v2..v3"
+  for a v2..v3 report — the delta's substance was right, its frame
+  was self-referential. The v1..v2 profile was reconstructed from
+  run 1c's run log and stored under the new scheme.
 
 <!-- Further findings are appended as the build proceeds. -->
