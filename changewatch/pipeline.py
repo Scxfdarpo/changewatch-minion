@@ -39,7 +39,14 @@ from .gittools import (
     set_tool_context,
 )
 from .models import ChangeWatchReport, FileClusterReview, ReportIntro
-from .publish import stage_output_path, stage_report_content, write_report
+from .publish import (
+    fallback_allowed,
+    publish_session_id,
+    stage_output_path,
+    stage_report_content,
+    write_report,
+    write_staged_report,
+)
 from .report import render_report
 from .structured import run_structured
 
@@ -486,7 +493,13 @@ def run_changewatch(
         # and never carries the report text through model tokens — run 1b
         # showed the 1.5B model failing that copy 1 time in 2 (F9). The
         # approved attempt is retried: a flaky handoff must not lose a
-        # run whose report is already composed.
+        # run whose report is already composed. Run 2 showed a harder
+        # failure mode (all 4 attempts refused by the freshness guard,
+        # forced_tools never firing), so after the retries the pipeline
+        # falls back to a deterministic write of the staged report —
+        # only when an approved attempt was made, so the gate still
+        # applies. The delegator gets a fresh session: the pipeline
+        # session's pricing transcript trips the freshness guard.
         stage_output_path(out_path)
         stage_report_content(markdown)
         if demo_gate:
@@ -503,7 +516,7 @@ def run_changewatch(
                 tools=[],
                 handoffs=[Handoff(target=publisher)],
                 forced_tools=[TRANSFER_TOOL],
-                session_id=session_id,
+                session_id=publish_session_id(session_id),
                 model=model,
             ) as delegator:
                 result = delegator.run(
@@ -523,6 +536,7 @@ def run_changewatch(
             if written.exists():
                 disk = written.read_text(encoding="utf-8")
                 summary["published"] = True
+                summary["published_via"] = "handoff"
                 summary["published_exact_match"] = disk == markdown
                 log.log(
                     f"publish: file present, exact_match={disk == markdown} "
@@ -530,6 +544,25 @@ def run_changewatch(
                 )
                 break
             log.log("publish: no file written (handoff denied or paused)")
+        if fallback_allowed(summary["published"], any(attempts)):
+            # The handoff was approved but the model refused every attempt
+            # (run 2: freshness-guard refusals on all 4 attempts). Write
+            # the already-rendered, already-hashed markdown directly —
+            # byte-identical to what the publisher's tool would have
+            # written. The approval gate is preserved: this branch can
+            # only run after an approved attempt.
+            result = write_staged_report()
+            log.log(f"publish: deterministic fallback: {result}")
+            written = Path(out_path)
+            if written.exists():
+                disk = written.read_text(encoding="utf-8")
+                summary["published"] = True
+                summary["published_via"] = "deterministic-fallback"
+                summary["published_exact_match"] = disk == markdown
+                log.log(
+                    "publish: fallback file present, "
+                    f"exact_match={disk == markdown} chars={len(disk)}"
+                )
 
     summary["seconds"] = round(time.time() - started, 1)
     summary["errors"] = log.errors

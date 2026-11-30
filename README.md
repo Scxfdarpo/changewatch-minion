@@ -38,10 +38,10 @@ OpenMinion state is kept inside the project (`.openminion/`) unless
 | Stage | What happens | OpenMinion blocks |
 | --- | --- | --- |
 | Collect | `git log` / `git diff` facts and per-file stats are gathered by plain Python; files are clustered deterministically by directory | Tools (deterministic layer) |
-| Ground | A coordinator `Agent` with `get_change_summary` / `get_file_diff` tools (`min_scope="READ_ONLY"`, `idempotent=True`) and `forced_tools=["get_change_summary"]` summarises the change set in a named per-repo session | Agent execution, Tools, Permissions, Sessions |
-| Delegate | One bounded `subagent()` per file cluster returns a `FileClusterReview` via `output_type=`; validation failures raise `AgentOutputValidationError`, are retried once, then reported — never silently dropped | Delegation, Structured output, Error handling |
-| Compose | A coordinator with `output_type=ReportIntro` writes the headline, overall risk, recommendations — and the delta against the previous run's profile | Structured output, Memory (see below) |
-| Publish | A `Handoff` moves the finished report to a separate publisher `Agent`; an `approval_callback` allows or denies the transfer. Only the publisher holds the `write_report` tool (`min_scope="WRITE"`) | Delegation (Handoff), Permissions |
+| Ground | The change summary is collected deterministically from the same function the git tool wraps and inlined as evidence; a coordinator `Agent` (tools `get_change_summary` / `get_file_diff`, `min_scope="READ_ONLY"`, `idempotent=True`) narrates a ≤3-sentence overview from those facts in a named per-repo session. (The original wording was refused by the SDK's freshness guard — FINDINGS.md F7.) | Agent execution, Tools, Permissions, Sessions |
+| Delegate | One bounded `subagent()` per file cluster returns a `FileClusterReview`. The 1.5B local model could not reliably produce it through the SDK's `output_type=` path, so reviewers get prose + one literal JSON example and the reply is extracted and validated with Pydantic (`changewatch/structured.py`); failures are retried with a short prompt, then reported — never silently dropped (FINDINGS.md F8) | Delegation, Structured output, Error handling |
+| Compose | A coordinator composes the headline, overall risk, recommendations — and the delta against the previous run's profile — the same tolerant way; if the model fails three times, a deterministic intro is assembled from the validated reviews and the report says so | Structured output, Memory (see below) |
+| Publish | A `Handoff` moves a one-sentence publish instruction to a separate publisher `Agent` (in a fresh session, so the report's pricing language cannot trip the freshness guard); an `approval_callback` allows or denies the transfer. Only the publisher holds the `write_report` tool (`min_scope="WRITE"`), a no-arg tool that writes the pipeline-staged report — the content never passes through model tokens, so it cannot be corrupted by re-typing (FINDINGS.md F9). Approved attempts are retried; if every approved attempt still fails, the pipeline writes the already-rendered, already-hashed markdown deterministically — only after an approved attempt, so the gate still holds. The summary records `published_via: "handoff" \| "deterministic-fallback"`. | Delegation (Handoff), Permissions |
 
 Every report carries a run header: `openminion doctor` summary,
 provider/model, session id, per-stage timings, and every typed SDK error
@@ -73,9 +73,11 @@ Ollama's load pre-check refused both models we pulled (see BUILDLOG.md).
   `openminion setup --provider ollama --model qwen2.5:1.5b --no-chat`.
 - **Route B — llama.cpp (recorded runs):** serve
   `qwen2.5-1.5b-instruct-q4_k_m.gguf` with
-  `llama-server --jinja -c 8192 --alias qwen2.5-1.5b-instruct`
-  (port 8080), then
-  `openminion setup --provider custom-openai-compatible --base-url http://127.0.0.1:8080/v1 --model qwen2.5-1.5b-instruct --no-chat`
+  `llama-server --jinja -c 24576 --cache-type-k q8_0 --cache-type-v q8_0 --alias qwen2.5-1.5b-instruct`
+  (port 8080), then run the schema shim that strips `pattern` keys the
+  server's GBNF converter rejects (FINDINGS.md F6):
+  `python scripts/schema_shim.py 8081 8080`, then
+  `openminion setup --provider custom-openai-compatible --base-url http://127.0.0.1:8081/v1 --model qwen2.5-1.5b-instruct --no-chat`
   with any dummy `OPENAI_COMPATIBLE_API_KEY` (FINDINGS.md F4).
 - **Required config tweak for slow local models:** raise the provider's
   `timeout_seconds` from the default 60 to 1200 in `agents.json`
@@ -91,7 +93,7 @@ Ollama's load pre-check refused both models we pulled (see BUILDLOG.md).
 - **Sessions** — named per-repo `session_id` shared across agent instances within a run; cross-process persistence probed (F5)
 - **Memory** — cross-run repo profile carried explicitly after the session-recall probe (F5); delta section in second-run reports
 - **Delegation** — `subagent()` per file cluster with per-subagent timeouts; `Handoff` to the publisher agent
-- **Structured output** — Pydantic models at every model stage (`FileClusterReview`, `ReportIntro`); `AgentOutputValidationError` path exercised and retried
+- **Structured output** — Pydantic models at every model stage (`FileClusterReview`, `ReportIntro`), validated after tolerant JSON extraction from prose replies (the SDK's `output_type=` path proved unreliable on the 1.5B local model — FINDINGS.md F8); the validation-failure path is exercised and retried
 - **Error handling** — typed errors (`ProviderError`, `TurnTimeoutError`, `AgentOutputValidationError`) caught per stage and recorded in the run header
 - **Diagnostics** — `openminion doctor` output in every report header; per-stage timings and token stats logged
 
@@ -116,6 +118,34 @@ issue-first-then-confirm rule):
 - **F1** — `ollama pull` CLI stalled silently behind this VM's proxy
   while the equivalent HTTP API pull worked (upstream of OpenMinion;
   recorded for reproducibility).
+- **F6 (#900)** — the SDK injects a `task_update` argument into every
+  tool schema; its nested `pattern: "^[\\w.-]+$"` cannot be converted
+  to GBNF by llama.cpp, so every tool call failed with HTTP 400 until
+  a loopback shim stripped `pattern` keys in transit.
+- **F7 (#909)** — `forced_tools` can end a turn with 0 tool calls: the
+  freshness guard refused a static git-diff summary as
+  time-sensitive, and the `tool <name>` direct-request form does not
+  execute on this provider/model either — the entry call still needs
+  the model to emit the tool call.
+- **F8** — `output_type=` structured output is unreliable on the 1.5B
+  local model: three reviewer attempts returned an internal decide
+  payload, a freshness refusal, and a runtime-stats dump instead of
+  the requested JSON (not filed separately — F7 covers the
+  freshness-guard interaction; the workaround is
+  `changewatch/structured.py`).
+- **F9** — the gated publish failed stochastically when the delegator
+  had to carry the ~2–3 KB report text through the handoff (deny pass
+  emitted the tool call, approve pass refused in prose). Workaround:
+  the publisher's `write_report` is a no-arg tool writing the
+  pipeline-staged report; the boundary (WRITE-scope, publisher-only,
+  approval-gated) is unchanged. Run 2 then showed a harder mode: all
+  four handoff attempts refused by the freshness guard (the
+  delegator shared the pipeline session, whose pricing transcript
+  reads as a finance question), `forced_tools` never firing. Since
+  then the delegator runs in a fresh session and, if every approved
+  attempt still fails, the pipeline writes the staged report
+  deterministically — only after an approved attempt, so the gate
+  still holds; the run summary records which route published.
 
 ## Tests
 
@@ -129,9 +159,8 @@ CHANGEWATCH_LIVE=1 python -m pytest tests/test_live_smoke.py -q   # needs a live
 `python examples/make_fixture.py` builds `examples/fixture-shop`, a tiny
 repo with three tags: `v1..v2` changes pricing behaviour with no test
 change; `v2..v3` fixes it and adds the missing test. The sample reports in
-`examples/reports/` are real ChangeWatch runs over those ranges (plus a
-self-referential run over this repository's own history); the matching
-run logs are in `runs/`.
+`examples/reports/` are real ChangeWatch runs over those ranges; the
+matching run logs are in `runs/`.
 
 ## License
 

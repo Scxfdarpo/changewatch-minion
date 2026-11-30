@@ -234,6 +234,21 @@ Ollama 0.13.1, model qwen2.5:3b (local, CPU).
   the two attempts: the handoff emission itself is stochastic on this
   model, and it degrades further when the prompt carries a ~2–3 KB
   report payload to copy.
+- **Observed again, harder (run 2, runs/run2-cli.out, 47 min, exit 4):**
+  the staged-content fix did NOT save the publish. All four attempts
+  (1 deny + 3 approved) were refused by the freshness guard before
+  any handoff could happen — the delegator answered "I couldn't
+  provide a grounded current finance answer because Missing
+  live-data evidence for a freshness-sensitive answer" (twice) and
+  the same template as a "current news answer" (twice), and
+  `forced_tools=["transfer_to_publisher"]` never fired in any of the
+  four attempts (0 tool calls — the F7 pattern, now at the publish
+  stage). Likely trigger: the delegator shared the pipeline
+  `session_id`, whose transcript is full of pricing/money language
+  from the report under review, so the guard classified the publish
+  turn as a time-sensitive finance question. The composed report
+  (sha256 `ed11052c…fa6fa`, delta present, errors []) was lost anyway
+  — only its hash survives in the log.
 - **Workaround used by ChangeWatch:** the report content is staged
   for the publisher's no-arg `write_report` tool
   (`changewatch/publish.py: stage_report_content`); the delegator
@@ -242,6 +257,16 @@ Ollama 0.13.1, model qwen2.5:3b (local, CPU).
   (WRITE-scope tool, publisher-only, approval-gated handoff), and the
   pipeline still verifies the written file byte-matches the composed
   report. Approved publish attempts are retried (up to 3) so a flaky
-  handoff cannot lose a composed report.
+  handoff cannot lose a composed report. Since run 2, two more layers:
+  (1) the delegator runs in a fresh session
+  (`<session>-publish`) so the pricing transcript cannot trip the
+  freshness guard; (2) if every approved attempt still fails, the
+  pipeline deterministically writes the already-rendered,
+  already-hashed markdown itself
+  (`changewatch/publish.py: write_staged_report`, gated by
+  `fallback_allowed` — it can only fire after an approved attempt, so
+  a deny-only run still writes nothing). The write is byte-identical
+  to what the publisher's tool would have written, and the summary
+  records `published_via: "handoff" | "deterministic-fallback"`.
 
 <!-- Further findings are appended as the build proceeds. -->
