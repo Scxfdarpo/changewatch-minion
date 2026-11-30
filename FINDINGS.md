@@ -216,4 +216,32 @@ Ollama 0.13.1, model qwen2.5:3b (local, CPU).
   pipeline never dies on the intro. Deterministic tests:
   `tests/test_structured.py` (9 tests).
 
+## F9 — Handoff publish fails stochastically when the model must carry the report text
+
+- **Status:** workaround implemented in ChangeWatch; not yet filed —
+  the failure is the 1.5B model failing to emit a handoff, and F7/F8
+  already document the model-side weakness. Revisit if a maintainer
+  asks for a handoff repro.
+- **Observed (run 1b, runs/run1b-retry-cli.out, 35 min, exit 4):** the
+  demo gate's deny attempt worked exactly as designed (handoff
+  attempted, approval callback denied it, "Confirmation denied. The
+  action was not run.", no file written). The approved attempt then
+  failed: the delegator replied "I could not safely update the task
+  conditions. Please restate the current task and its required
+  conditions." — the same confused refusal the `tool <name>` probe
+  produced — and never handed off, so no file was written
+  (`published: false`). Same prompt shape, different outcome across
+  the two attempts: the handoff emission itself is stochastic on this
+  model, and it degrades further when the prompt carries a ~2–3 KB
+  report payload to copy.
+- **Workaround used by ChangeWatch:** the report content is staged
+  for the publisher's no-arg `write_report` tool
+  (`changewatch/publish.py: stage_report_content`); the delegator
+  hands off a one-sentence instruction and never carries the report
+  text through model tokens. The permission boundary is unchanged
+  (WRITE-scope tool, publisher-only, approval-gated handoff), and the
+  pipeline still verifies the written file byte-matches the composed
+  report. Approved publish attempts are retried (up to 3) so a flaky
+  handoff cannot lose a composed report.
+
 <!-- Further findings are appended as the build proceeds. -->

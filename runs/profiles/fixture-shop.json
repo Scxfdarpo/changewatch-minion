@@ -1,0 +1,18 @@
+{
+ "repo_name": "fixture-shop",
+ "range": "v1..v2",
+ "headline": "New file with pricing rounded per line.",
+ "overall_risk": "low",
+ "clusters": [
+  {
+   "cluster": "docs",
+   "risk_level": "low",
+   "summary": "New file with pricing now rounding per line."
+  },
+  {
+   "cluster": "src",
+   "risk_level": "low",
+   "summary": "No public API or data-format changes, but rounding each line to whole units introduces a minor risk."
+  }
+ ]
+}

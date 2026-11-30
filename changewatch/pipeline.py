@@ -39,7 +39,7 @@ from .gittools import (
     set_tool_context,
 )
 from .models import ChangeWatchReport, FileClusterReview, ReportIntro
-from .publish import stage_output_path, write_report
+from .publish import stage_output_path, stage_report_content, write_report
 from .report import render_report
 from .structured import run_structured
 
@@ -58,10 +58,9 @@ REVIEWER_INSTRUCTIONS = (
 )
 
 PUBLISHER_INSTRUCTIONS = (
-    "You are the ChangeWatch publisher. When you receive a completed report "
-    "through a handoff, call the write_report tool with the exact report "
-    "text as the content argument, then reply with the tool's result. Never "
-    "edit the report."
+    "You are the ChangeWatch publisher. When you receive a handoff asking "
+    "you to publish, call the write_report tool (it writes the staged "
+    "report), then reply with the tool's result. Never edit the report."
 )
 
 TRANSFER_TOOL = "transfer_to_publisher"
@@ -482,8 +481,20 @@ def run_changewatch(
         ).hexdigest()
 
         # -- stage 4: gated publish via handoff -------------------------------
+        # The report content is staged for the publisher's no-arg tool
+        # (see publish.py): the delegator hands off a short instruction
+        # and never carries the report text through model tokens — run 1b
+        # showed the 1.5B model failing that copy 1 time in 2 (F9). The
+        # approved attempt is retried: a flaky handoff must not lose a
+        # run whose report is already composed.
         stage_output_path(out_path)
-        attempts = [False, True] if demo_gate else [approve_writes]
+        stage_report_content(markdown)
+        if demo_gate:
+            attempts = [False, True, True, True]
+        elif approve_writes:
+            attempts = [True, True, True]
+        else:
+            attempts = [False]
         for allow in attempts:
             t0 = time.time()
             with Agent(
@@ -496,8 +507,9 @@ def run_changewatch(
                 model=model,
             ) as delegator:
                 result = delegator.run(
-                    "Publish the completed ChangeWatch report. Hand off to "
-                    f"the publisher with this exact report text:\n\n{markdown}",
+                    "Publish the completed ChangeWatch report for "
+                    f"{facts.repo_name} {range_spec}. Hand off to the "
+                    "publisher.",
                     approval_callback=_approval_callback(allow, log),
                     timeout_seconds=RUN_TIMEOUT_SECONDS,
                 )
