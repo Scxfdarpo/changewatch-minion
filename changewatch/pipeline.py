@@ -41,13 +41,14 @@ from .gittools import (
 from .models import ChangeWatchReport, FileClusterReview, ReportIntro
 from .publish import (
     fallback_allowed,
+    file_matches_markdown,
     publish_session_id,
     stage_output_path,
     stage_report_content,
     write_report,
     write_staged_report,
 )
-from .report import render_report
+from .report import deterministic_delta, headline_is_echo, render_report
 from .structured import run_structured
 
 COORDINATOR_INSTRUCTIONS = (
@@ -440,6 +441,30 @@ def run_changewatch(
                     "compose: model attempts failed; using deterministic "
                     "fallback intro assembled from validated reviews"
                 )
+            if previous_profile:
+                # The cross-run delta is derived, not narrated: the
+                # composer wrote a wrong delta 2 times in 3 runs (run 2b
+                # contradicted its own change set; run 2c said nothing
+                # about the change), so the stored profile + git facts
+                # decide it (FINDINGS.md F10). Same for an echoed
+                # headline (run 2b's was the run-1 src review verbatim).
+                intro.delta_since_last_run = deterministic_delta(
+                    previous_profile, reviews, facts
+                )
+                log.log("compose: delta computed deterministically from "
+                        "stored profile + git facts")
+                if headline_is_echo(intro.headline, previous_profile):
+                    overall = "low"
+                    for review in reviews:
+                        if _RISK_ORDER.get(review.risk_level, 0) > _RISK_ORDER[overall]:
+                            overall = review.risk_level
+                    intro.headline = (
+                        f"{facts.repo_name} {range_spec}: "
+                        f"{len(reviews)} cluster(s) reviewed, "
+                        f"highest risk {overall}"
+                    )
+                    log.log("compose: headline echoed the previous run; "
+                            "replaced with the deterministic headline")
         log.stage_seconds["compose"] = time.time() - t0
         profile_path.parent.mkdir(parents=True, exist_ok=True)
         profile_path.write_text(
@@ -533,16 +558,23 @@ def run_changewatch(
                 f"text={result.text.strip()[:200]}"
             )
             written = Path(out_path)
-            if written.exists():
+            if file_matches_markdown(str(written), markdown):
                 disk = written.read_text(encoding="utf-8")
                 summary["published"] = True
                 summary["published_via"] = "handoff"
-                summary["published_exact_match"] = disk == markdown
+                summary["published_exact_match"] = True
                 log.log(
-                    f"publish: file present, exact_match={disk == markdown} "
+                    f"publish: file present, exact_match=True "
                     f"chars={len(disk)}"
                 )
                 break
+            if written.exists():
+                # A stale report from an earlier run is still on disk
+                # (run 2c mistook it for this run's publish and skipped
+                # every approved attempt). It is not this run's file:
+                # keep going so an approved attempt or the fallback can
+                # overwrite it.
+                log.log("publish: stale file present (sha mismatch), ignoring")
             log.log("publish: no file written (handoff denied or paused)")
         if fallback_allowed(summary["published"], any(attempts)):
             # The handoff was approved but the model refused every attempt

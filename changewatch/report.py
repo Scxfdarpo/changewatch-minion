@@ -6,7 +6,75 @@ produce the same document, byte for byte.
 
 from __future__ import annotations
 
-from .models import ChangeFacts, ChangeWatchReport
+import json
+
+from .models import ChangeFacts, ChangeWatchReport, FileClusterReview
+
+
+def deterministic_delta(
+    previous_profile: str,
+    reviews: list[FileClusterReview],
+    facts: ChangeFacts,
+) -> str:
+    """Delta between this run and the previous run's stored profile.
+
+    Computed from stored structured state + deterministic git facts —
+    never model-written. The composer produced a wrong delta 2 times in
+    3 runs (run 2b: "No changes in the `total` function implementation
+    details" contradicting its own change set; run 2c: "No new risk
+    areas have been identified." saying nothing about the change), so
+    the delta is derived here from data the pipeline already trusts.
+    (FINDINGS.md F10.)
+    """
+    if not previous_profile:
+        return ""
+    try:
+        prev = json.loads(previous_profile)
+    except ValueError:
+        return ""
+    prev_range = prev.get("range", "the previous run")
+    prev_risk = {
+        c["cluster"]: c.get("risk_level", "low")
+        for c in prev.get("clusters", [])
+    }
+    subjects = "; ".join(c.subject for c in facts.commits) or "no commits"
+    parts = [
+        f"Since {prev_range}: {subjects} "
+        f"({len(facts.commits)} commit(s), {len(facts.files)} file(s), "
+        f"+{facts.total_additions}/-{facts.total_deletions})."
+    ]
+    moves: list[str] = []
+    for review in reviews:
+        old = prev_risk.get(review.cluster)
+        if old is None:
+            moves.append(f"{review.cluster} is a new cluster ({review.risk_level})")
+        elif old != review.risk_level:
+            moves.append(f"{review.cluster} risk {old} -> {review.risk_level}")
+        else:
+            moves.append(f"{review.cluster} risk unchanged ({review.risk_level})")
+    for name in prev_risk:
+        if name not in {r.cluster for r in reviews}:
+            moves.append(f"{name} no longer changed")
+    if moves:
+        parts.append("; ".join(moves) + ".")
+    return " ".join(parts)
+
+
+def headline_is_echo(headline: str, previous_profile: str) -> bool:
+    """True when the headline repeats the previous run's headline or any
+    of its cluster summaries verbatim — the composer echoing stored
+    text instead of summarising this run (run 2b's headline was the
+    run-1 src review, word for word)."""
+    if not headline or not previous_profile:
+        return False
+    try:
+        prev = json.loads(previous_profile)
+    except ValueError:
+        return False
+    norm = headline.strip().lower()
+    candidates = [prev.get("headline", "")]
+    candidates += [c.get("summary", "") for c in prev.get("clusters", [])]
+    return any(norm and norm == str(c).strip().lower() for c in candidates)
 
 
 def render_report(

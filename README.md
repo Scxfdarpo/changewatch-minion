@@ -40,7 +40,7 @@ OpenMinion state is kept inside the project (`.openminion/`) unless
 | Collect | `git log` / `git diff` facts and per-file stats are gathered by plain Python; files are clustered deterministically by directory | Tools (deterministic layer) |
 | Ground | The change summary is collected deterministically from the same function the git tool wraps and inlined as evidence; a coordinator `Agent` (tools `get_change_summary` / `get_file_diff`, `min_scope="READ_ONLY"`, `idempotent=True`) narrates a ≤3-sentence overview from those facts in a named per-repo session. (The original wording was refused by the SDK's freshness guard — FINDINGS.md F7.) | Agent execution, Tools, Permissions, Sessions |
 | Delegate | One bounded `subagent()` per file cluster returns a `FileClusterReview`. The 1.5B local model could not reliably produce it through the SDK's `output_type=` path, so reviewers get prose + one literal JSON example and the reply is extracted and validated with Pydantic (`changewatch/structured.py`); failures are retried with a short prompt, then reported — never silently dropped (FINDINGS.md F8) | Delegation, Structured output, Error handling |
-| Compose | A coordinator composes the headline, overall risk, recommendations — and the delta against the previous run's profile — the same tolerant way; if the model fails three times, a deterministic intro is assembled from the validated reviews and the report says so | Structured output, Memory (see below) |
+| Compose | A coordinator composes the headline, overall risk, recommendations the same tolerant way; if the model fails three times, a deterministic intro is assembled from the validated reviews and the report says so. The delta against the previous run's profile is never model-written: it is derived from the stored profile + the git facts (FINDINGS.md F10), and a headline that echoes the previous run verbatim is replaced with a deterministic one. | Structured output, Memory (see below) |
 | Publish | A `Handoff` moves a one-sentence publish instruction to a separate publisher `Agent` (in a fresh session, so the report's pricing language cannot trip the freshness guard); an `approval_callback` allows or denies the transfer. Only the publisher holds the `write_report` tool (`min_scope="WRITE"`), a no-arg tool that writes the pipeline-staged report — the content never passes through model tokens, so it cannot be corrupted by re-typing (FINDINGS.md F9). Approved attempts are retried; if every approved attempt still fails, the pipeline writes the already-rendered, already-hashed markdown deterministically — only after an approved attempt, so the gate still holds. The summary records `published_via: "handoff" \| "deterministic-fallback"`. | Delegation (Handoff), Permissions |
 
 Every report carries a run header: `openminion doctor` summary,
@@ -145,7 +145,19 @@ issue-first-then-confirm rule):
   then the delegator runs in a fresh session and, if every approved
   attempt still fails, the pipeline writes the staged report
   deterministically — only after an approved attempt, so the gate
-  still holds; the run summary records which route published.
+  still holds; the run summary records which route published. The
+  fresh session did not prevent later refusals, and one allowed
+  handoff still died in the publisher's turn ("Tool execution
+  failed") — the fallback is what makes the pipeline deliver. Our
+  own bug, found in run 2c: the publish loop once treated any
+  existing file as published, so a stale report short-circuited the
+  run; it now requires the file to byte-match this run's markdown.
+- **F10** — the composer confabulated the cross-run delta 2 times in
+  3 runs ("No changes..." contradicting its own change set; "No new
+  risk areas..." saying nothing) and once echoed the previous run's
+  review as the headline. The delta is now derived
+  deterministically from the stored profile + git facts, and an
+  echoed headline is replaced — both covered by deterministic tests.
 
 ## Tests
 

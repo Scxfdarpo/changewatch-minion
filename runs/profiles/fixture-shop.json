@@ -1,18 +1,18 @@
 {
  "repo_name": "fixture-shop",
  "range": "v2..v3",
- "headline": "Code change for rounding cents in the total calculation.",
+ "headline": "No significant changes in public APIs or data formats.",
  "overall_risk": "low",
  "clusters": [
   {
    "cluster": "src",
    "risk_level": "low",
-   "summary": "Code change for rounding cents in the total calculation."
+   "summary": "No significant changes in public APIs or data formats."
   },
   {
    "cluster": "tests",
    "risk_level": "low",
-   "summary": "New file created with test for total function"
+   "summary": "New test file created with no associated test."
   }
  ]
 }

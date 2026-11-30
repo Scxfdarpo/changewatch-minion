@@ -268,5 +268,53 @@ Ollama 0.13.1, model qwen2.5:3b (local, CPU).
   a deny-only run still writes nothing). The write is byte-identical
   to what the publisher's tool would have written, and the summary
   records `published_via: "handoff" | "deterministic-fallback"`.
+- **Update (run 2b, runs/run2b-cli.out):** the fresh session did NOT
+  prevent the refusals (deny + 2 approved refused; the 3rd approved
+  DID emit the handoff and it was ALLOWED — the first successful
+  emission since run 1b — but the publisher's turn then failed after
+  ~11 min with "Tool execution failed" and no file written). The
+  fallback saved the run again. Tally for the handoff path on this
+  model: refusals, echoing the instruction, and now a
+  tool-execution failure — the handoff is unreliable end to end, and
+  the deterministic fallback is what makes the pipeline deliver.
+- **Update (run 2c, runs/run2c-cli.out):** a pipeline bug of OUR own,
+  not the SDK's — the publish loop treated any existing file as
+  "published". The deny pass found run 2b's report still on disk,
+  recorded `published_via: "handoff"`, `published_exact_match:
+  false`, and skipped every approved attempt plus the fallback.
+  Fixed: the loop now requires the file to byte-match this run's
+  markdown (`changewatch/publish.py: file_matches_markdown`); a
+  stale file is logged and ignored.
+
+## F10 — The composer confabulates the cross-run delta and echoes the previous run's headline
+
+- **Status:** workaround implemented in ChangeWatch (deterministic
+  delta + headline-echo guard); not filed — the failure is the 1.5B
+  model writing free text about stored state, and F5 already
+  documents the same confabulation mode in session recall.
+- **Observed (run 2b, runs/run2b-cli.out):** the composer produced a
+  delta of "No changes in the `total` function implementation details
+  or public API data formats." — contradicting the report's own
+  change set (+7/-2, commit "keep cents in pricing; add pricing
+  test") and its tests review ("New test file added"). Its headline
+  was the run-1 src review copied word for word ("The code is
+  updated to round each line to whole units." — that is v1..v2's
+  change, not v2..v3's). The structured reviews in the same report
+  were correct; only the two free-text fields failed.
+- **Observed again (run 2c, runs/run2c-cli.out):** delta "No new risk
+  areas have been identified." — vague, says nothing about the
+  change. Score for the model-written delta across three runs: 1
+  correct (run 2), 1 wrong, 1 empty of content.
+- **Workaround used by ChangeWatch:** the delta is no longer asked
+  of the model. `changewatch/report.py: deterministic_delta` derives
+  it from the stored previous profile (range, headline, per-cluster
+  risk) + the deterministic git facts (commit subjects, files,
+  +/− lines) + the current reviews' risk movements: "Since v1..v2:
+  keep cents in pricing; add pricing test (1 commit(s), 2 file(s),
+  +7/-2). src risk unchanged (low); tests is a new cluster (low);
+  docs no longer changed." A headline that repeats the previous
+  run's headline or any cluster summary verbatim is replaced with
+  the deterministic headline (`headline_is_echo`). Both are covered
+  by deterministic tests (tests/test_report.py).
 
 <!-- Further findings are appended as the build proceeds. -->

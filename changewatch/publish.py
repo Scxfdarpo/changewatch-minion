@@ -67,6 +67,20 @@ def fallback_allowed(published: bool, approved_attempted: bool) -> bool:
     return (not published) and approved_attempted
 
 
+def file_matches_markdown(path: str, markdown: str) -> bool:
+    """True only when the file exists and its bytes equal the markdown.
+
+    The publish loop must not mistake a stale report from an earlier
+    run for this run's published file: run 2c's deny pass saw run 2b's
+    report still on disk, called it "published" (exact_match=False),
+    and skipped every approved attempt plus the fallback.
+    """
+    target = Path(path)
+    if not target.exists():
+        return False
+    return target.read_text(encoding="utf-8") == markdown
+
+
 def publish_session_id(session_id: str) -> str:
     """Fresh session for the publish delegator.
 

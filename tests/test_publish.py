@@ -5,6 +5,7 @@ from __future__ import annotations
 from changewatch import publish
 from changewatch.publish import (
     fallback_allowed,
+    file_matches_markdown,
     publish_session_id,
     stage_output_path,
     stage_report_content,
@@ -71,3 +72,12 @@ def test_publish_session_id_is_fresh():
         "changewatch-fixture-shop-publish"
     )
     assert publish_session_id("changewatch-fixture-shop") != "changewatch-fixture-shop"
+
+
+def test_file_matches_markdown(tmp_path):
+    target = tmp_path / "report.md"
+    assert file_matches_markdown(str(target), "# x\n") is False  # missing
+    target.write_text("# x\n", encoding="utf-8")
+    assert file_matches_markdown(str(target), "# x\n") is True
+    # A stale report from an earlier run must not count as published.
+    assert file_matches_markdown(str(target), "# y\n") is False
